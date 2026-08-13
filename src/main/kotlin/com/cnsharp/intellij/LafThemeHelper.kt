@@ -189,7 +189,15 @@ object LafThemeHelper {
      */
     fun installToolWindowListener(project: Project, parent: Disposable) {
         try {
-            val listenerClass = Class.forName("com.intellij.openapi.wm.ToolWindowManagerListener")
+            // On 2026.2 the listener moved from `com.intellij.openapi.wm` to the `…wm.ex`
+            // package; the old location no longer exists, so probing `ex` first (and falling
+            // back to the legacy `wm` location for older IDEs) keeps the listener installable
+            // across versions.
+            val listenerClass = runCatching {
+                Class.forName("com.intellij.openapi.wm.ex.ToolWindowManagerListener")
+            }.getOrElse {
+                Class.forName("com.intellij.openapi.wm.ToolWindowManagerListener")
+            }
             val topic = listenerClass.getField("TOPIC").get(null)
             val listener = Proxy.newProxyInstance(
                 listenerClass.classLoader,

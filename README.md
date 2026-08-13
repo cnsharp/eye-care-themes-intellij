@@ -71,6 +71,20 @@ The installable plugin ZIP is produced in `build/distributions/`.
 > informational warnings about `since-build`/`sourceCompatibility`; these are
 > expected and intentional, not errors.
 
+> **Build JVM: JDK 11.** The project targets IntelliJ Platform **2022.2**,
+> whose build-tooling floor is Java 11 (Java 17 is only required when targeting
+> 2022.3+). We pin the build to JDK 11 deliberately: it compiles with Kotlin
+> **1.9.24** to Java 1.8 bytecode, so the output is JDK-independent, and building
+> against the lowest supported JDK avoids accidentally using newer JDK APIs.
+> (JDK 17/21 also build it, but 11 is the standard for this project.) Example:
+>
+> ```bash
+> ./gradlew build -Dorg.gradle.java.home=/Library/Java/JavaVirtualMachines/jdk-11/Contents/Home
+> ```
+>
+> If you switch JDKs and still hit a compile error afterwards, clear a stale
+> Kotlin daemon: `pkill -f KotlinCompileDaemon`.
+
 ## Project layout
 
 ```
