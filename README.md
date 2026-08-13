@@ -98,7 +98,9 @@ src/main/kotlin/com/cnsharp/intellij/
 ├── EyeCareThemes.kt            # preset model + active-color resolver
 ├── EyeCarePopup.kt             # shared switcher popup + color picker
 ├── EyeCareBundle.kt            # localized messages
-└── EyeCareGlobals.kt           # shared reflection handles + logger
+├── EyeCareGlobals.kt          # shared reflection handles + logger
+├── EyeCarePluginDisposable.kt  # app-level Disposable parent for plugin-lifetime bus connections
+└── EyeCareProjectDisposable.kt # project-level Disposable parent for per-project tool-window listener
 ```
 
 ## Internationalization
