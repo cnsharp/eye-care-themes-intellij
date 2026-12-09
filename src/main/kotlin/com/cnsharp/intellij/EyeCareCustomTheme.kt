@@ -241,13 +241,25 @@ internal object EyeCareCustomTheme {
         "Spinner.background",
         // Separator lines
         "Separator.background",
-        // Popups & menus — do NOT tint the container background. Forcing any
-        // custom background onto popup/menu surfaces in IntelliJ's New UI makes
-        // the hover/armed highlight stick to every item the cursor sweeps over
-        // ("杂色") or leaves a trailing ghost ("拖影"). The per-item
-        // *background / selectionBackground / hoverBackground keys are already
-        // excluded; leave PopupMenu/Menu/MenuBar at their IDE defaults so menus
-        // repaint cleanly.
+        // Popups & menus — tint the *background* keys so the whole context menu
+        // (leaf rows AND submenu rows) is one uniform eye-care color. These keys
+        // live in the theme JSON only (see buildJson / eyecare_*.theme.json) and
+        // are deliberately SKIPPED by the runtime UIManager.put layer below:
+        // hand-putting menu backgrounds into UIManager is what previously broke
+        // IntelliJ's New-UI armed/unarmed repaint (stuck highlight / "拖影").
+        // The *selectionBackground / hoverBackground keys are intentionally NOT
+        // touched — keeping the IDE's own highlight gives visible contrast
+        // against the tinted rows instead of an indistinguishable "stuck" row.
+        "PopupMenu.background",
+        "Menu.background",
+        "MenuBar.background",
+        "MenuItem.background",
+        // Named color read by PopupListElementRenderer.getBackground() — this is
+        // the authoritative background for every row of a context/action popup.
+        // Without it, submenu rows (which paint themselves with Popup.background
+        // rather than inheriting List.background) stay the IDE's default white
+        // while leaf rows are tinted — the patchy "杂色" menu.
+        "Popup.background",
         // Scrollbar
         "ScrollBar.background",
         // Tooltips
@@ -272,17 +284,35 @@ internal object EyeCareCustomTheme {
     }
 
     /**
+     * Menu background keys are owned exclusively by the theme JSON layer
+     * (buildJson / eyecare_*.theme.json), which registers them as UIResource
+     * colors that IntelliJ's LaF swaps cleanly on theme change. Putting a plain
+     * java.awt.Color for these keys directly into UIManager at runtime is what
+     * causes both the New-UI repaint glitch (stuck highlight / "拖影") and the
+     * stale-color round-trip leak, so they are deliberately excluded here.
+     */
+    private val MENU_BG_KEYS = setOf(
+        "PopupMenu.background",
+        "Menu.background",
+        "MenuBar.background",
+        "MenuItem.background",
+        "Popup.background",
+    )
+
+    /**
      * Push our colors directly into UIManager. JBColor.namedColor (used by the
      * welcome screen via WelcomeScreenUIManager.getMainBackground) resolves
      * named colors through `UIManager.getColor`, which a transient runtime
      * UITheme applied via setCurrentUIThemeLookAndFeel does NOT reliably
      * publish — so we set them explicitly. This is what actually tints the
      * welcome screen instead of letting it fall back to the dark default.
+     * Menu background keys are skipped (see [MENU_BG_KEYS]) — they are owned by
+     * the theme JSON layer as UIResource colors.
      */
     internal fun applyUiDefaults(colorHex: String) {
         try {
             val c = Color.decode(colorHex)
-            CHROME_KEYS.forEach { javax.swing.UIManager.put(it, c) }
+            CHROME_KEYS.filterNot { it in MENU_BG_KEYS }.forEach { javax.swing.UIManager.put(it, c) }
             // basicBackground is the root color referenced by most `ui` keys in
             // both the preset theme.json and our transient custom theme. After a
             // custom -> preset round-trip the preset's basicBackground is not
@@ -599,23 +629,21 @@ internal object EyeCareCustomTheme {
         // Derive the UI color map from CHROME_KEYS so the transient UITheme JSON
         // and the direct UIManager.put layer can never drift apart.
         //
-        // IMPORTANT: we must NOT use a "*" wildcard in the normal path, and we
-        // must NOT set a background on any popup/menu surface
-        // (PopupMenu/Menu/MenuBar/MenuItem/ActionMenuItem/CheckboxMenuItem).
-        // Forcing any custom background onto those surfaces breaks IntelliJ's
-        // New-UI menu repaint: an opaque item leaves the hover/armed highlight
-        // stuck ("杂色"), while a transparent one smears a trailing ghost
-        // ("拖影") as the cursor moves. So we explicitly map every CHROME_KEY
-        // (container chrome only — never menus or popups) to basicBackground.
-        // applyUiDefaults uses the same CHROME_KEYS list via UIManager.put,
-        // ensuring both layers stay in sync. Keys not in CHROME_KEYS inherit
-        // from the "IntelliJ Light" parent.
+        // Menu *background* keys (PopupMenu/Menu/MenuBar/MenuItem.background) are
+        // included here so the whole context menu is one uniform tint. They are
+        // emitted as UIResource colors by the theme loader (cleanly swapped on a
+        // theme change), NOT hand-put into UIManager — applyUiDefaults skips them
+        // (see MENU_BG_KEYS). We deliberately do NOT set any selection/hover key:
+        // keeping the IDE's own highlight gives visible contrast against the
+        // tinted rows. The old "杂色"/"拖影" glitch came from forcing an opaque
+        // color onto the per-item selection/hover keys (and from a "*" wildcard),
+        // not from tinting the menu background itself.
         //
-        // withWildcard=true is only used in the no-parent fallback path: without
-        // a parent theme to provide defaults, components outside CHROME_KEYS would
-        // fall back to JVM/OS defaults (potentially black on Linux/GTK). The
-        // wildcard covers those surfaces; the menu repaint issue is acceptable in
-        // this already-degraded state.
+        // No "*" wildcard in the normal path: it would set backgrounds on
+        // ActionMenuItem/CheckboxMenuItem and every other surface, re-creating
+        // that glitch. Keys not in CHROME_KEYS inherit from the "IntelliJ Light"
+        // parent. withWildcard=true is only the no-parent fallback (Linux/GTK),
+        // where a plain background is preferable to falling back to black.
         val uiLines = CHROME_KEYS.joinToString(",\n            ") { "\"${jsonString(it)}\": \"basicBackground\"" }
         val wildcardLine = if (withWildcard) "\"*\": { \"background\": \"basicBackground\" },\n            " else ""
         return """

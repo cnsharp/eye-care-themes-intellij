@@ -54,6 +54,11 @@
     "ProgressBar.background": "basicBackground",
     "Slider.background": "basicBackground",
     "Spinner.background": "basicBackground",
-    "Separator.background": "basicBackground"
+    "Separator.background": "basicBackground",
+    "PopupMenu.background": "basicBackground",
+    "Menu.background": "basicBackground",
+    "MenuBar.background": "basicBackground",
+    "MenuItem.background": "basicBackground",
+    "Popup.background": "basicBackground"
   }
 }
