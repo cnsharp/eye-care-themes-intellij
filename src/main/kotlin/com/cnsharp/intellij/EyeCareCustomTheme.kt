@@ -73,18 +73,19 @@ internal object EyeCareCustomTheme {
     private fun applyNow(colorHex: String, color: Color) {
         applying = true
         try {
-            val chromeOk = runCatching { applyChrome(colorHex) }
+            val palette = EyeCarePalette.from(color)
+            val chromeOk = runCatching { applyChrome(palette) }
                 .onFailure { LOG.warn("EyeCare: chrome apply failed", it) }
                 .isSuccess
 
-            val editorOk = runCatching { applyEditorBackground(color) }
+            val editorOk = runCatching { applyEditorBackground(palette.editor) }
                 .onFailure { LOG.warn("EyeCare: editor apply failed", it) }
                 .isSuccess
 
-            // Paint the color onto every eye-care surface — UIManager defaults, the
-            // welcome frame, tool-window content, and a delayed pass for lazily built
-            // sub-components. The "why" for each layer lives in applyColorToSurfaces.
-            applyColorToSurfaces(colorHex, color, tintWelcome = true)
+            // Paint the palette onto every eye-care surface — UIManager defaults,
+            // the welcome frame, tool-window content, and a delayed pass for lazily
+            // built sub-components. The "why" for each layer lives in applyColorToSurfaces.
+            applyColorToSurfaces(palette, tintWelcome = true)
 
             // Re-theme any already-open windows (incl. the welcome frame) so the new
             // colors take effect immediately, not just on the next restart.
@@ -106,17 +107,17 @@ internal object EyeCareCustomTheme {
     private var reapplying = false
 
     /**
-     * Push [colorHex]/[color] onto every eye-care surface: UIManager defaults,
-     * the welcome frame (when [tintWelcome]), tool-window content, and the
-     * delayed second pass that catches lazily-built sub-components. Shared by the
+     * Push [palette] onto every eye-care surface: UIManager defaults, the
+     * welcome frame (when [tintWelcome]), tool-window content, and the delayed
+     * second pass that catches lazily-built sub-components. Shared by the
      * custom, preset and re-apply paths so the surface-painting logic lives in
      * one place and can never drift between them.
      */
-    internal fun applyColorToSurfaces(colorHex: String, color: Color, tintWelcome: Boolean) {
-        applyUiDefaults(colorHex)
-        if (tintWelcome) forceWelcomeFrameBackground(colorHex)
-        forceToolWindowBackground(color)
-        scheduleDelayedToolWindowRecolor(color)
+    internal fun applyColorToSurfaces(palette: EyeCarePalette, tintWelcome: Boolean) {
+        applyUiDefaults(palette)
+        if (tintWelcome) forceWelcomeFrameBackground(palette.chrome)
+        forceToolWindowBackground(palette.chrome)
+        scheduleDelayedToolWindowRecolor(palette.chrome)
     }
 
     /** Re-apply our overrides in response to a look-and-feel change. */
@@ -130,7 +131,7 @@ internal object EyeCareCustomTheme {
                 // re-force it so a custom-color change recolors the Project window too.
                 val cc = runCatching { Color.decode(custom) }.getOrNull()
                 if (cc != null) {
-                    applyColorToSurfaces(custom, cc, tintWelcome = true)
+                    applyColorToSurfaces(EyeCarePalette.from(cc), tintWelcome = true)
                 }
             } else {
                 // NOTE: do NOT clear our UIManager overrides here. When a preset theme
@@ -143,7 +144,7 @@ internal object EyeCareCustomTheme {
                 // the commit-message field reads the UI-theme-bound scheme and may miss
                 // the tint after a restart — re-apply it on every LaF change.
                 LafThemeHelper.reapplyPresetEditorTint()
-                // Re-publish the eye-care color while an eye-care theme is active.
+                // Re-publish the eye-care palette while an eye-care theme is active.
                 // The listener can fire before LafManager has fully published the new
                 // current theme, so themeColorById(currentThemeId()) may return null
                 // (especially when the id is still reported as CUSTOM_ID during a
@@ -151,12 +152,11 @@ internal object EyeCareCustomTheme {
                 // the current id belongs to the eye-care family.
                 val themeId = LafThemeHelper.currentThemeId()
                 if (themeId in EYECARE_THEME_IDS) {
-                    val c = currentColor()
-                    // A prior CUSTOM theme left a manual `UIManager.put` of ALL CHROME_KEYS
+                    // A prior CUSTOM theme left a manual `UIManager.put` of ALL UI_KEYS
                     // that the preset's bundled theme.json does not reliably overwrite, so
                     // sub-panels inside tool windows still read the OLD custom color. Re-publish
-                    // every CHROME_KEY (see applyUiDefaults) so they pick up the correct color.
-                    applyColorToSurfaces(toHex(c), c, tintWelcome = false)
+                    // every key (see applyUiDefaults) so they pick up the correct shade.
+                    applyColorToSurfaces(currentPalette(), tintWelcome = false)
                 }
             }
             // Repaint only (no updateComponentTreeUI): running updateComponentTreeUI
@@ -170,15 +170,33 @@ internal object EyeCareCustomTheme {
         }
     }
 
-    /** All UIManager color keys we override so every UI surface gets the eye-care tint. */
+    /** Which palette shade a UI key maps to; [Shade.colorName] is its JSON color reference. */
+    private enum class Shade(val colorName: String) {
+        EDITOR("editorBackground"),
+        CHROME("basicBackground"),
+        STRONG("chromeStrongBackground"),
+    }
+
+    /** Lighter, editor-like surfaces (inputs and the active editor tab). */
+    private val EDITOR_KEYS = listOf(
+        "TextField.background",
+        "TextArea.background",
+        "EditorPane.background",
+        "ComboBox.background",
+        "SearchField.background",
+        "SearchEverywhere.SearchField.background",
+        "EditorTabs.underlinedTabBackground",
+        "EditorTabs.selectedBackground",
+        "DefaultTabs.underlinedTabBackground",
+    )
+
+    /** Main chrome surfaces: toolbars, sidebars, tabs, menus, tool windows. */
     private val CHROME_KEYS = listOf(
         // Welcome screen
         "WelcomeScreen.background",
         "WelcomeScreen.captionBackground",
         "WelcomeScreen.headerBackground",
         "WelcomeScreen.footerBackground",
-        "WelcomeScreen.borderColor",
-        "WelcomeScreen.groupIconBorderColor",
         // Core containers
         "Panel.background",
         "Window.background",
@@ -187,17 +205,8 @@ internal object EyeCareCustomTheme {
         "ToolBar.background",
         "Toolbar.background",
         "ActionToolbar.transparentPlaceholderBackground",
-        // New UI main toolbar + left sidebar strip — in IntelliJ's New UI the
-        // vertical icon strip (tool-window buttons) and the top frame share
-        // MainToolbar.background. Without this the sidebar never changes color.
-        "MainToolbar.background",
         // Navigation breadcrumb bar (file-path bar below the top toolbar)
         "NavBar.background",
-        // Text inputs & editors (non-IDE-editor JTextComponents)
-        "TextField.background",
-        "TextArea.background",
-        "EditorPane.background",
-        "ComboBox.background",
         // Buttons (New UI uses gradient start/end)
         "Button.background",
         "Button.startBackground",
@@ -218,10 +227,11 @@ internal object EyeCareCustomTheme {
         "Viewport.background",
         // Tabs & panels
         "TabbedPane.background",
+        "EditorTabs.background",
+        "DefaultTabs.background",
         "SplitPane.background",
         // Panel headers / title panes (e.g. "Changes", "Amend last commit" bars)
         "PanelHeader.background",
-        "TitlePane.background",
         "Component.header.background",
         // Tool window content area (Project/Terminal/Build panel body)
         "ToolWindow.background",
@@ -229,6 +239,7 @@ internal object EyeCareCustomTheme {
         // Tool window header (the title bar strip of Project / Build / Git panels)
         "ToolWindow.headerBackground",
         "ToolWindow.Header.background",
+        "ToolWindow.Header.inactiveBackground",
         // Labels & form controls — covers notification item text areas,
         // settings labels, checkboxes/radio-buttons inside tool windows.
         "Label.background",
@@ -239,8 +250,6 @@ internal object EyeCareCustomTheme {
         "ProgressBar.background",
         "Slider.background",
         "Spinner.background",
-        // Separator lines
-        "Separator.background",
         // Popups & menus — tint the *background* keys so the whole context menu
         // (leaf rows AND submenu rows) is one uniform eye-care color. These keys
         // live in the theme JSON only (see buildJson / eyecare_*.theme.json) and
@@ -260,11 +269,37 @@ internal object EyeCareCustomTheme {
         // rather than inheriting List.background) stay the IDE's default white
         // while leaf rows are tinted — the patchy "杂色" menu.
         "Popup.background",
-        // Scrollbar
+        "Popup.Header.activeBackground",
+        "Popup.Header.inactiveBackground",
+        // Scrollbar & tooltips
         "ScrollBar.background",
-        // Tooltips
         "ToolTip.background",
     )
+
+    /**
+     * Deeper chrome: the four-side IDE dock (top main toolbar, left/right tool
+     * window stripes, bottom status bar and the surrounding main window).
+     * These are the keys the New UI "islands" gradient watches; all of them must
+     * be tinted, otherwise the un-set stripe falls back to the default gray and
+     * leaves an untinted band around the editor.
+     */
+    private val STRONG_KEYS = listOf(
+        "MainWindow.background",
+        "TitlePane.background",
+        "TitlePane.inactiveBackground",
+        "StatusBar.background",
+        "MainToolbar.background",
+        "MainToolbar.inactiveBackground",
+        "MainToolbar.Icon.background",
+        "MainToolbar.Dropdown.background",
+        "ToolWindow.Stripe.background",
+    )
+
+    /** Single source of truth shared by the transient UITheme JSON and UIManager.put. */
+    private val UI_KEYS: Map<String, Shade> =
+        EDITOR_KEYS.associateWith { Shade.EDITOR } +
+            CHROME_KEYS.associateWith { Shade.CHROME } +
+            STRONG_KEYS.associateWith { Shade.STRONG }
 
     /**
      * Re-force the tool-window background shortly after a theme switch. Some
@@ -309,16 +344,23 @@ internal object EyeCareCustomTheme {
      * Menu background keys are skipped (see [MENU_BG_KEYS]) — they are owned by
      * the theme JSON layer as UIResource colors.
      */
-    internal fun applyUiDefaults(colorHex: String) {
+    internal fun applyUiDefaults(palette: EyeCarePalette) {
         try {
-            val c = Color.decode(colorHex)
-            CHROME_KEYS.filterNot { it in MENU_BG_KEYS }.forEach { javax.swing.UIManager.put(it, c) }
-            // basicBackground is the root color referenced by most `ui` keys in
-            // both the preset theme.json and our transient custom theme. After a
-            // custom -> preset round-trip the preset's basicBackground is not
-            // always re-published by IntelliJ, so panels that resolve
-            // basicBackground directly keep the stale custom color. Force it too.
-            javax.swing.UIManager.put("basicBackground", c)
+            val shadeColors = mapOf(
+                Shade.EDITOR to palette.editor,
+                Shade.CHROME to palette.chrome,
+                Shade.STRONG to palette.chromeStrong,
+            )
+            UI_KEYS.filterNot { it.key in MENU_BG_KEYS }.forEach { (key, shade) ->
+                javax.swing.UIManager.put(key, shadeColors[shade])
+            }
+            // Named colors are referenced by both the preset theme.json and our
+            // transient custom theme. After a custom -> preset round-trip they are
+            // not always re-published by IntelliJ, so panels that resolve them
+            // directly would keep the stale custom colors. Force them too.
+            javax.swing.UIManager.put("basicBackground", palette.chrome)
+            javax.swing.UIManager.put("editorBackground", palette.editor)
+            javax.swing.UIManager.put("chromeStrongBackground", palette.chromeStrong)
         } catch (e: Throwable) {
             LOG.warn("EyeCare: applyUiDefaults failed", e)
         }
@@ -331,14 +373,13 @@ internal object EyeCareCustomTheme {
      * background to our color. This is what makes the welcome screen actually
      * change color when it was built before our UIManager.put took effect.
      */
-    fun forceWelcomeFrameBackground(colorHex: String) {
+    fun forceWelcomeFrameBackground(color: Color) {
         try {
-            val c = Color.decode(colorHex)
             for (w in java.awt.Window.getWindows()) {
                 if (w.javaClass.name.contains("Welcome", ignoreCase = true) ||
                     w.javaClass.name.contains("FlatWelcome", ignoreCase = true)
                 ) {
-                    setBackgroundDeep(w, c)
+                    setBackgroundDeep(w, color)
                 }
             }
         } catch (e: Throwable) {
@@ -367,7 +408,7 @@ internal object EyeCareCustomTheme {
      * to [targetColor].
      *
      * Prefer passing the explicit target color (the caller always knows it — the
-     * custom color, or the preset's `basicBackground`). That removes any reliance
+     * custom color, or the preset's chrome shade). That removes any reliance
      * on UIManager holding the correct value at call time, which matters for the
      * custom -> preset transition: the custom path's manual `UIManager.put` of the
      * tool-window keys is not reliably overwritten by the preset's theme.json, so
@@ -454,7 +495,7 @@ internal object EyeCareCustomTheme {
     }
 
     /** Window/panel tint via a transient UITheme (editor handled separately). */
-    private fun applyChrome(colorHex: String) {
+    private fun applyChrome(palette: EyeCarePalette) {
         val loader = EyeCareCustomTheme::class.java.classLoader
         val uiThemeClass = Class.forName("com.intellij.ide.ui.UITheme")
         val companion = uiThemeClass.getField("Companion").get(null)
@@ -500,7 +541,7 @@ internal object EyeCareCustomTheme {
         // these fall back to black — that is what made the welcome page black.
         // The explicit WelcomeScreen.* keys keep the welcome-screen chrome in
         // our chosen color even if the parent somehow can't be resolved.
-        val json = buildJson(colorHex).toByteArray(StandardCharsets.UTF_8)
+        val json = buildJson(palette).toByteArray(StandardCharsets.UTF_8)
         val theme = try {
             load.invoke(companion, json, CUSTOM_ID, loader, parentResolver)
         } catch (e: Throwable) {
@@ -508,7 +549,7 @@ internal object EyeCareCustomTheme {
             // retry without a parent. The explicit WelcomeScreen.* keys in the
             // JSON still prevent a black welcome screen.
             LOG.warn("EyeCare: themed load with parent failed, retrying without parent", e)
-            val json2 = buildJson(colorHex, withParent = false, withWildcard = true).toByteArray(StandardCharsets.UTF_8)
+            val json2 = buildJson(palette, withParent = false, withWildcard = true).toByteArray(StandardCharsets.UTF_8)
             load.invoke(companion, json2, CUSTOM_ID, loader, parentResolver)
         } ?: throw IllegalStateException("loadFromJsonWithParent returned null")
         uiThemeClass.getMethod("setProviderClassLoader", ClassLoader::class.java).invoke(theme, loader)
@@ -607,17 +648,7 @@ internal object EyeCareCustomTheme {
         }
     }
 
-    private fun buildJson(colorHex: String, withParent: Boolean = true, withWildcard: Boolean = false): String {
-        // Normalize/validate before interpolation: an unescaped quote or backslash
-        // from a tampered PropertiesComponent value would produce invalid JSON and
-        // silently break theme loading. Fall back to the default green on bad input.
-        val hex = colorHex.trim().let { raw ->
-            if (raw.matches(Regex("^#?[0-9A-Fa-f]{6}$")) || raw.matches(Regex("^#?[0-9A-Fa-f]{3}$"))) {
-                if (raw.startsWith("#")) raw else "#$raw"
-            } else {
-                "#C7EDCC"
-            }
-        }
+    private fun buildJson(palette: EyeCarePalette, withParent: Boolean = true, withWildcard: Boolean = false): String {
         // Parent the transient theme on "IntelliJ Light" so every named color
         // we don't override inherits a sane LIGHT default (this is what keeps
         // the welcome page and other chrome from falling back to black). The
@@ -626,7 +657,7 @@ internal object EyeCareCustomTheme {
         // No "id" in the JSON: IntelliJ derives the theme id from the `name`
         // argument passed to loadFromJsonWithParent (here CUSTOM_ID).
         // Chrome only — the editor background is set via applyEditorBackground.
-        // Derive the UI color map from CHROME_KEYS so the transient UITheme JSON
+        // Derive the UI color map from UI_KEYS so the transient UITheme JSON
         // and the direct UIManager.put layer can never drift apart.
         //
         // Menu *background* keys (PopupMenu/Menu/MenuBar/MenuItem.background) are
@@ -641,10 +672,12 @@ internal object EyeCareCustomTheme {
         //
         // No "*" wildcard in the normal path: it would set backgrounds on
         // ActionMenuItem/CheckboxMenuItem and every other surface, re-creating
-        // that glitch. Keys not in CHROME_KEYS inherit from the "IntelliJ Light"
+        // that glitch. Keys not in UI_KEYS inherit from the "IntelliJ Light"
         // parent. withWildcard=true is only the no-parent fallback (Linux/GTK),
         // where a plain background is preferable to falling back to black.
-        val uiLines = CHROME_KEYS.joinToString(",\n            ") { "\"${jsonString(it)}\": \"basicBackground\"" }
+        val uiLines = UI_KEYS.map { (key, shade) ->
+            "\"${jsonString(key)}\": \"${shade.colorName}\""
+        }
         val wildcardLine = if (withWildcard) "\"*\": { \"background\": \"basicBackground\" },\n            " else ""
         return """
         {
@@ -653,10 +686,13 @@ internal object EyeCareCustomTheme {
           "author": "cnsharp",
           $parentLine
           "colors": {
-            "basicBackground": "$hex"
+            "basicBackground": "${toHex(palette.chrome)}",
+            "editorBackground": "${toHex(palette.editor)}",
+            "chromeStrongBackground": "${toHex(palette.chromeStrong)}",
+            "link.foreground": "#0055B3"
           },
           "ui": {
-            $wildcardLine$uiLines
+            $wildcardLine${uiLines.joinToString(",\n            ")}
           }
         }
         """.trimIndent()

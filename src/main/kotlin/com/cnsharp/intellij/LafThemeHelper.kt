@@ -205,7 +205,7 @@ object LafThemeHelper {
             ) { _, method, args ->
                 if (method != null && method.name == "toolWindowShown") {
                     val color = if (currentThemeId() in EYECARE_THEME_IDS) {
-                        currentColor()
+                        currentPalette().chrome
                     } else null
                     if (color != null) {
                         val tw = args?.firstOrNull() as? com.intellij.openapi.wm.ToolWindow
@@ -217,7 +217,7 @@ object LafThemeHelper {
                             // are created after the initial show event.
                             javax.swing.Timer(300) {
                                 if (currentThemeId() in EYECARE_THEME_IDS) {
-                                    EyeCareCustomTheme.forceToolWindowBackground(tw, currentColor())
+                                    EyeCareCustomTheme.forceToolWindowBackground(tw, currentPalette().chrome)
                                 }
                             }.apply { isRepeats = false; start() }
                         }
@@ -258,18 +258,18 @@ object LafThemeHelper {
         // first-run default from ever re-applying green over it on a later start.
         PropertiesComponent.getInstance().setValue(DEFAULT_APPLIED_KEY, true)
         val color = themeColorById(themeId) ?: return true
-        val colorHex = EyeCareCustomTheme.toHex(color)
+        val palette = EyeCarePalette.from(color)
         // Chrome + editor tint + tool-window recolor; re-theme already-open windows
         // so the change is immediate. Must run on the EDT (setCurrentUIThemeLookAndFeel /
         // EditorColorsManager.setGlobalScheme).
         val apply = {
-            EyeCareCustomTheme.applyEditorBackground(color)
-            // Re-publish the eye-care color onto every surface (UIManager defaults,
+            EyeCareCustomTheme.applyEditorBackground(palette.editor)
+            // Re-publish the eye-care palette onto every surface (UIManager defaults,
             // welcome frame, tool windows, plus a delayed pass for lazy sub-components)
-            // before rebuilding the UI tree, so the preset color — not the stale custom
-            // one left in UIManager — is what commit buttons, git-log rows and
+            // before rebuilding the UI tree, so the preset colors — not the stale custom
+            // ones left in UIManager — are what commit buttons, git-log rows and
             // notification items pick up.
-            EyeCareCustomTheme.applyColorToSurfaces(colorHex, color, tintWelcome = true)
+            EyeCareCustomTheme.applyColorToSurfaces(palette, tintWelcome = true)
             EyeCareCustomTheme.repaintAllWindows()
         }
         runOnEdt(apply)
@@ -294,6 +294,7 @@ object LafThemeHelper {
         val id = currentThemeId() ?: return
         if (id !in EYECARE_THEME_IDS) return
         val color = themeColorById(id) ?: return
-        runOnEdt { EyeCareCustomTheme.applyEditorBackground(color) }
+        val editorColor = EyeCarePalette.from(color).editor
+        runOnEdt { EyeCareCustomTheme.applyEditorBackground(editorColor) }
     }
 }
