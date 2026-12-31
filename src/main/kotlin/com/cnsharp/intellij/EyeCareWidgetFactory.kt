@@ -17,14 +17,9 @@ class EyeCareWidgetFactory : StatusBarWidgetFactory {
     override fun getDisplayName(): String = "Eye Care Theme Switcher"
     override fun isAvailable(project: Project): Boolean = true
     override fun createWidget(project: Project): StatusBarWidget {
-        // The LaF-change listener is installed once by EyeCareStartupActivity
-        // (parented to its Disposable so it is torn down on plugin unload). Here we
-        // just re-apply any persisted eye-care choice after a restart. The custom
-        // color/preset tint is persisted (see LafThemeHelper), so this restores the
-        // choice instead of leaving the IDE on a dark fallback theme. Wrapped so a
-        // failure can never prevent the status-bar chip from appearing.
-        runCatching { LafThemeHelper.applyPersistedCustomTheme() }
-        runCatching { LafThemeHelper.reapplyPresetEditorTint() }
+        // Theme restoration happens once at startup in EyeCareStartupActivity,
+        // not on every widget creation (opening another project window would
+        // otherwise re-tint the editor over a user-chosen editor color scheme).
         return EyeCareStatusBarWidget(project)
     }
     override fun disposeWidget(widget: StatusBarWidget) = widget.dispose()

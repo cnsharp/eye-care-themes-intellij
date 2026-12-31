@@ -43,11 +43,6 @@ object LafThemeHelper {
 
     fun setTheme(themeId: String): Boolean {
         if (lafInstance == null) return false
-        // An explicit preset choice becomes the active eye-care choice without
-        // discarding a previously picked custom color.
-        if (themeId != EyeCareCustomTheme.CUSTOM_ID) {
-            EyeCareCustomTheme.markPresetActive()
-        }
         // 2026.2+: findLaf(String) -> info; setCurrentUIThemeLookAndFeel(info)
         try {
             val findLaf = lafClass.getMethod("findLaf", String::class.java)
@@ -208,7 +203,10 @@ object LafThemeHelper {
                         currentPalette().chrome
                     } else null
                     if (color != null) {
-                        val tw = args?.firstOrNull() as? com.intellij.openapi.wm.ToolWindow
+                        // 2026.2+ may fire toolWindowShown(String, ToolWindow);
+                        // pick the ToolWindow argument regardless of position.
+                        val tw = args?.firstOrNull { it is com.intellij.openapi.wm.ToolWindow }
+                            as? com.intellij.openapi.wm.ToolWindow
                         if (tw != null) {
                             // Immediate paint for the top-level container.
                             EyeCareCustomTheme.forceToolWindowBackground(tw, color)
@@ -257,6 +255,7 @@ object LafThemeHelper {
         // An explicit preset selection counts as the user's choice: stop the
         // first-run default from ever re-applying green over it on a later start.
         PropertiesComponent.getInstance().setValue(DEFAULT_APPLIED_KEY, true)
+        EyeCareCustomTheme.markPresetActive()
         val color = themeColorById(themeId) ?: return true
         val palette = EyeCarePalette.from(color)
         // Chrome + editor tint + tool-window recolor; re-theme already-open windows

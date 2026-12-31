@@ -86,6 +86,7 @@ internal object EyeCareCustomTheme {
      * [applyNow] perform the work exactly once, avoiding doubled work (and the
      * duplicate listener-registration risk inside updateComponentTreeUI).
      */
+    @Volatile
     private var applying = false
 
     /**
@@ -130,6 +131,7 @@ internal object EyeCareCustomTheme {
      * re-enters this method and loops forever (pegging the CPU). This guard stops
      * asynchronous re-entry; the `applying` guard covers the applyNow path.
      */
+    @Volatile
     private var reapplying = false
 
     /**
@@ -163,7 +165,7 @@ internal object EyeCareCustomTheme {
         applyUiDefaults(palette)
         if (tintWelcome) forceWelcomeFrameBackground(palette.chrome)
         forceToolWindowBackground(palette.chrome)
-        scheduleDelayedToolWindowRecolor(palette.chrome)
+        scheduleDelayedToolWindowRecolor()
     }
 
     /** Re-apply or clear our overrides in response to a look-and-feel change. */
@@ -362,11 +364,14 @@ internal object EyeCareCustomTheme {
      * for already-visible tool windows (toolWindowShown won't re-fire for them),
      * e.g. the preset → custom → preset round-trip.
      */
-    internal fun scheduleDelayedToolWindowRecolor(color: Color) {
+    internal fun scheduleDelayedToolWindowRecolor() {
         try {
             javax.swing.Timer(300) {
+                // Re-resolve the palette at fire time: rapid theme switches (or
+                // startup default-green followed by a persisted custom color)
+                // schedule overlapping timers, and the last active theme must win.
                 if (!applying && !reapplying && LafThemeHelper.currentThemeId() in EYECARE_THEME_IDS) {
-                    forceToolWindowBackground(color)
+                    forceToolWindowBackground(currentPalette().chrome)
                 }
             }.apply { isRepeats = false; start() }
         } catch (_: Throwable) {
@@ -690,14 +695,18 @@ internal object EyeCareCustomTheme {
                 val mgrClass = mgr.javaClass
                 val getThemeJson = mgrClass.getMethod("getThemeJson", String::class.java)
                 // getThemeJson looks up by theme *id*; "IntelliJ Light" is the
-                // display name, so map it through findThemeByName -> getID first.
+                // display name, so map it through findThemeByName -> getId first.
+                // 2025.3+ renamed UIThemeLookAndFeelInfo.getID() to getId(), so
+                // probe both to keep parent resolution working across IDE builds.
                 var bytes = getThemeJson.invoke(mgr, parentName) as? ByteArray
                 if (bytes == null) {
                     val info = mgrClass.getMethod("findThemeByName", String::class.java)
                         .invoke(mgr, parentName)
                         ?: mgrClass.getMethod("findThemeById", String::class.java)
                             .invoke(mgr, parentName)
-                    val id = info?.javaClass?.getMethod("getID")?.invoke(info) as? String
+                    val id = info?.javaClass?.methods?.firstOrNull {
+                        (it.name == "getId" || it.name == "getID") && it.parameterCount == 0
+                    }?.invoke(info) as? String
                     if (id != null) bytes = getThemeJson.invoke(mgr, id) as? ByteArray
                 }
                 bytes?.toString(StandardCharsets.UTF_8)
