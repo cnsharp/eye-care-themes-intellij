@@ -38,16 +38,18 @@ internal fun buildEyeCarePopup(project: Project, onApply: () -> Unit): JBPopup {
                 }
             })
         }
+        val rememberedCustom = EyeCareCustomTheme.customColor()
+            ?.let { runCatching { Color.decode(it) }.getOrNull() }
         add(object : AnAction(
             EyeCareBundle.message("custom.name"),
             EyeCareBundle.message("custom.description"),
-            ColorIcon(13, currentColor())
+            ColorIcon(13, rememberedCustom ?: currentColor())
         ) {
             override fun actionPerformed(e: AnActionEvent) {
                 // Use the captured project from buildEyeCarePopup: the popup is
                 // created with DataContext.EMPTY_CONTEXT, so e.project is null
                 // here and would silently abort the picker.
-                showColorPicker(project, currentColor(), e.inputEvent?.component) { color ->
+                showColorPicker(project, rememberedCustom ?: currentColor(), e.inputEvent?.component) { color ->
                     val hex = "#%06X".format(0xFFFFFF and color.rgb)
                     EyeCareCustomTheme.setCustomTheme(hex)
                     onApply()

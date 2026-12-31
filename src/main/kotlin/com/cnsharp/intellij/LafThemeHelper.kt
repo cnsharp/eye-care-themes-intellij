@@ -43,10 +43,10 @@ object LafThemeHelper {
 
     fun setTheme(themeId: String): Boolean {
         if (lafInstance == null) return false
-        // A non-custom choice clears any remembered custom color so a later
-        // restart doesn't re-apply the old custom theme over the chosen preset.
+        // An explicit preset choice becomes the active eye-care choice without
+        // discarding a previously picked custom color.
         if (themeId != EyeCareCustomTheme.CUSTOM_ID) {
-            EyeCareCustomTheme.clearPersistedColor()
+            EyeCareCustomTheme.markPresetActive()
         }
         // 2026.2+: findLaf(String) -> info; setCurrentUIThemeLookAndFeel(info)
         try {
@@ -276,8 +276,13 @@ object LafThemeHelper {
         return true
     }
 
-    /** On startup, re-apply a previously chosen custom color (if any). */
+    /**
+     * On startup, re-apply a previously chosen custom color only if it was the
+     * user's last eye-care choice. The color itself is kept even after switching
+     * to a preset or a non-eye-care theme, so upgrades never lose it.
+     */
     fun applyPersistedCustomTheme() {
+        if (!EyeCareCustomTheme.isCustomActive()) return
         val color = EyeCareCustomTheme.customColor() ?: return
         EyeCareCustomTheme.setCustomTheme(color)
     }

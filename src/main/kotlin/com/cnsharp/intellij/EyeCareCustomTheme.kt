@@ -26,12 +26,37 @@ import kotlin.Function1
 internal object EyeCareCustomTheme {
     const val CUSTOM_ID = "cnsharp.eyecare.custom"
     private const val CUSTOM_COLOR_KEY = "eyecare.custom.color"
+    private const val ACTIVE_CHOICE_KEY = "eyecare.active.choice"
+    private const val CHOICE_CUSTOM = "custom"
+    private const val CHOICE_PRESET = "preset"
+    private const val CHOICE_NONE = "none"
 
-    /** Last custom color the user picked, persisted across restarts. */
+    /** Last custom color the user picked, persisted across restarts and upgrades. */
     fun customColor(): String? = PropertiesComponent.getInstance().getValue(CUSTOM_COLOR_KEY)
 
-    /** Forget the persisted custom color (e.g. when the user picks a preset). */
-    fun clearPersistedColor() = PropertiesComponent.getInstance().unsetValue(CUSTOM_COLOR_KEY)
+    /**
+     * Which eye-care choice the user last made: [CHOICE_CUSTOM], [CHOICE_PRESET],
+     * or [CHOICE_NONE] after switching to a non-eye-care theme. The custom color
+     * itself is never discarded; only [isCustomActive] decides whether startup
+     * should re-apply it, so switching to a preset or a dark theme is respected
+     * after a restart while the remembered color stays available.
+     */
+    private fun setActiveChoice(choice: String) =
+        PropertiesComponent.getInstance().setValue(ACTIVE_CHOICE_KEY, choice)
+
+    fun markCustomActive() = setActiveChoice(CHOICE_CUSTOM)
+    fun markPresetActive() = setActiveChoice(CHOICE_PRESET)
+    fun markNoEyeCareActive() = setActiveChoice(CHOICE_NONE)
+
+    fun isCustomActive(): Boolean {
+        val pc = PropertiesComponent.getInstance()
+        // Legacy installs (before ACTIVE_CHOICE_KEY existed) auto-applied any
+        // persisted custom color on startup; keep that behavior on upgrade.
+        return when (val choice = pc.getValue(ACTIVE_CHOICE_KEY)) {
+            null -> pc.getValue(CUSTOM_COLOR_KEY) != null
+            else -> choice == CHOICE_CUSTOM
+        }
+    }
 
     /** Format a Color as a `#RRGGBB` string (also used by LafThemeHelper). */
     internal fun toHex(color: Color): String = "#%06X".format(0xFFFFFF and color.rgb)
@@ -46,6 +71,7 @@ internal object EyeCareCustomTheme {
     fun setCustomTheme(colorHex: String): Boolean {
         val color = runCatching { Color.decode(colorHex) }.getOrNull() ?: return false
         PropertiesComponent.getInstance().setValue(CUSTOM_COLOR_KEY, colorHex)
+        markCustomActive()
         // An explicit custom-color pick counts as the user's choice: stop the
         // first-run default from re-applying green over it on a later start.
         PropertiesComponent.getInstance().setValue(LafThemeHelper.DEFAULT_APPLIED_KEY, true)
@@ -107,6 +133,26 @@ internal object EyeCareCustomTheme {
     private var reapplying = false
 
     /**
+     * Whether an eye-care theme has been active since the plugin installed its
+     * LaF listener. Used to tell "the user switched away from an eye-care theme"
+     * apart from the IDE restoring a non-eye-care theme during startup (before
+     * our persisted custom color has been applied). Only the former may clear
+     * the persisted custom color.
+     */
+    @Volatile
+    private var eyeCareActive = false
+
+    /** TEXT background of the editor scheme last tinted by [applyEditorBackground]. */
+    @Volatile
+    private var tintedEditorColor: Color? = null
+
+    /**
+     * Original backgrounds of components tinted by [setBackgroundDeep], held
+     * weakly so cleanup can restore them when leaving the eye-care family.
+     */
+    private val forcedBackgrounds = java.util.WeakHashMap<Component, Color?>()
+
+    /**
      * Push [palette] onto every eye-care surface: UIManager defaults, the
      * welcome frame (when [tintWelcome]), tool-window content, and the delayed
      * second pass that catches lazily-built sub-components. Shared by the
@@ -120,13 +166,33 @@ internal object EyeCareCustomTheme {
         scheduleDelayedToolWindowRecolor(palette.chrome)
     }
 
-    /** Re-apply our overrides in response to a look-and-feel change. */
+    /** Re-apply or clear our overrides in response to a look-and-feel change. */
     fun reapplyOverrides() {
         if (applying || reapplying) return
         reapplying = true
         try {
+            val themeId = LafThemeHelper.currentThemeId()
+            if (themeId !in EYECARE_THEME_IDS) {
+                // The user switched to a non-eye-care theme (e.g. Islands Dark) via
+                // the IDE's theme picker. UIManager.setLookAndFeel only replaces the
+                // LaF defaults table; our UIManager.put entries live in the separate
+                // user-defaults table and would shadow the new dark theme forever.
+                // Remove them and restore components whose backgrounds we forced.
+                // Keep the persisted custom color intact so it survives upgrades
+                // and theme trips; only record that the user's last choice was
+                // non-eye-care so startup doesn't hijack it.
+                if (eyeCareActive) {
+                    eyeCareActive = false
+                    markNoEyeCareActive()
+                    PropertiesComponent.getInstance().setValue(LafThemeHelper.DEFAULT_APPLIED_KEY, true)
+                }
+                clearOverrides()
+                repaintWindows()
+                return
+            }
+            eyeCareActive = true
             val custom = customColor()
-            if (custom != null) {
+            if (themeId == CUSTOM_ID && custom != null) {
                 // Tool-window content caches its background (see forceWelcomeFrameBackground);
                 // re-force it so a custom-color change recolors the Project window too.
                 val cc = runCatching { Color.decode(custom) }.getOrNull()
@@ -134,30 +200,17 @@ internal object EyeCareCustomTheme {
                     applyColorToSurfaces(EyeCarePalette.from(cc), tintWelcome = true)
                 }
             } else {
-                // NOTE: do NOT clear our UIManager overrides here. When a preset theme
-                // is applied, IntelliJ publishes its own `ui` colors into UIManager; this
-                // listener fires *during* that application, so clearing ours would wipe
-                // the preset's just-published eye-care colors — leaving surfaces at the
-                // default color after every theme switch. The preset fully overwrites
-                // those keys on apply, so there is nothing of ours to clear here.
                 // A preset eye-care theme tints the editor via its bundled scheme, but
                 // the commit-message field reads the UI-theme-bound scheme and may miss
                 // the tint after a restart — re-apply it on every LaF change.
                 LafThemeHelper.reapplyPresetEditorTint()
-                // Re-publish the eye-care palette while an eye-care theme is active.
-                // The listener can fire before LafManager has fully published the new
-                // current theme, so themeColorById(currentThemeId()) may return null
-                // (especially when the id is still reported as CUSTOM_ID during a
-                // custom→preset switch). Resolve the color via currentColor() whenever
-                // the current id belongs to the eye-care family.
-                val themeId = LafThemeHelper.currentThemeId()
-                if (themeId in EYECARE_THEME_IDS) {
-                    // A prior CUSTOM theme left a manual `UIManager.put` of ALL UI_KEYS
-                    // that the preset's bundled theme.json does not reliably overwrite, so
-                    // sub-panels inside tool windows still read the OLD custom color. Re-publish
-                    // every key (see applyUiDefaults) so they pick up the correct shade.
-                    applyColorToSurfaces(currentPalette(), tintWelcome = false)
-                }
+                // Re-publish the palette while an eye-care theme is active. A prior
+                // CUSTOM theme left a manual `UIManager.put` of all keys that the
+                // preset's theme.json may not overwrite, so sub-panels inside tool
+                // windows would otherwise keep the old custom color. Resolve the
+                // color through currentColor() (not currentThemeId()) because the
+                // listener can fire before LafManager publishes the new id.
+                applyColorToSurfaces(currentPalette(), tintWelcome = false)
             }
             // Repaint only (no updateComponentTreeUI): running updateComponentTreeUI
             // from inside a LafManagerListener re-triggers lookAndFeelChanged and
@@ -312,7 +365,9 @@ internal object EyeCareCustomTheme {
     internal fun scheduleDelayedToolWindowRecolor(color: Color) {
         try {
             javax.swing.Timer(300) {
-                if (!applying && !reapplying) forceToolWindowBackground(color)
+                if (!applying && !reapplying && LafThemeHelper.currentThemeId() in EYECARE_THEME_IDS) {
+                    forceToolWindowBackground(color)
+                }
             }.apply { isRepeats = false; start() }
         } catch (_: Throwable) {
         }
@@ -334,6 +389,16 @@ internal object EyeCareCustomTheme {
         "Popup.background",
     )
 
+    /** Named colors referenced by both the preset theme.json and the custom theme. */
+    private val NAMED_COLOR_KEYS = listOf(
+        "basicBackground",
+        "editorBackground",
+        "chromeStrongBackground",
+    )
+
+    /** Every UIManager key we set explicitly, so we can remove them on theme exit. */
+    private val OVERRIDDEN_UI_KEYS = (UI_KEYS.keys - MENU_BG_KEYS) + NAMED_COLOR_KEYS
+
     /**
      * Push our colors directly into UIManager. JBColor.namedColor (used by the
      * welcome screen via WelcomeScreenUIManager.getMainBackground) resolves
@@ -343,26 +408,130 @@ internal object EyeCareCustomTheme {
      * welcome screen instead of letting it fall back to the dark default.
      * Menu background keys are skipped (see [MENU_BG_KEYS]) — they are owned by
      * the theme JSON layer as UIResource colors.
+     *
+     * Values are wrapped in [javax.swing.plaf.ColorUIResource] so the platform's
+     * normal UI update can replace them, and [clearUiDefaults] removes them all
+     * when switching to a non-eye-care theme.
      */
     internal fun applyUiDefaults(palette: EyeCarePalette) {
         try {
+            eyeCareActive = true
             val shadeColors = mapOf(
                 Shade.EDITOR to palette.editor,
                 Shade.CHROME to palette.chrome,
                 Shade.STRONG to palette.chromeStrong,
             )
             UI_KEYS.filterNot { it.key in MENU_BG_KEYS }.forEach { (key, shade) ->
-                javax.swing.UIManager.put(key, shadeColors[shade])
+                javax.swing.UIManager.put(key, javax.swing.plaf.ColorUIResource(shadeColors[shade]))
             }
             // Named colors are referenced by both the preset theme.json and our
             // transient custom theme. After a custom -> preset round-trip they are
             // not always re-published by IntelliJ, so panels that resolve them
             // directly would keep the stale custom colors. Force them too.
-            javax.swing.UIManager.put("basicBackground", palette.chrome)
-            javax.swing.UIManager.put("editorBackground", palette.editor)
-            javax.swing.UIManager.put("chromeStrongBackground", palette.chromeStrong)
+            val namedShades = mapOf(
+                "basicBackground" to palette.chrome,
+                "editorBackground" to palette.editor,
+                "chromeStrongBackground" to palette.chromeStrong,
+            )
+            namedShades.forEach { (key, color) ->
+                javax.swing.UIManager.put(key, javax.swing.plaf.ColorUIResource(color))
+            }
         } catch (e: Throwable) {
             LOG.warn("EyeCare: applyUiDefaults failed", e)
+        }
+    }
+
+    /**
+     * Undo every runtime override when leaving the eye-care family (e.g.
+     * switching to Islands Dark). UIManager.put writes into UIManager's
+     * user-override table (MultiUIDefaults), which UIManager.setLookAndFeel
+     * does NOT clear — without removing our keys here, the eye-care tint
+     * shadows the new theme's own defaults. `put(key, null)` removes the entry
+     * from that override table only (and fires the property change), leaving
+     * the new LaF's defaults intact — unlike getDefaults().remove(key), which
+     * would also delete the new theme's entry from lookAndFeelDefaults.
+     */
+    internal fun clearOverrides() {
+        clearUiDefaults()
+        clearForcedBackgrounds()
+        clearEditorBackground()
+    }
+
+    /**
+     * Restore the editor color scheme when leaving the eye-care family. The
+     * IDE's theme picker does not always install the new theme's editor scheme
+     * (LafManager.setCurrentUIThemeLookAndFeel passes updateEditorScheme=false),
+     * so our TEXT tint from [applyEditorBackground] would otherwise keep the
+     * editor light green under Islands Dark. Switch to the scheme belonging to
+     * the current UI theme, but only if the global scheme still carries our tint
+     * — never clobber a scheme the IDE or user already replaced.
+     */
+    internal fun clearEditorBackground() {
+        val tint = tintedEditorColor ?: return
+        try {
+            val ecmClass = Class.forName("com.intellij.openapi.editor.colors.EditorColorsManager")
+            val ecm = ecmClass.getMethod("getInstance").invoke(null)
+            val schemeClass = Class.forName("com.intellij.openapi.editor.colors.EditorColorsScheme")
+            val takClass = Class.forName("com.intellij.openapi.editor.colors.TextAttributesKey")
+            val taClass = Class.forName("com.intellij.openapi.editor.markup.TextAttributes")
+            val textKey = Class.forName("com.intellij.openapi.editor.HighlighterColors").getField("TEXT").get(null)
+
+            val global = ecmClass.getMethod("getGlobalScheme").invoke(ecm)
+            val attrs = schemeClass.getMethod("getAttributes", takClass).invoke(global, textKey)
+            val bg = attrs?.let { taClass.getMethod("getBackgroundColor").invoke(it) as? Color }
+            if (bg != tint) return
+
+            val base = ecmClass.getMethod("getSchemeForCurrentUITheme").invoke(ecm) ?: return
+            // Use the platform's LaF-aware scheme switch when available (same
+            // call UIThemeLookAndFeelInfoImpl.installEditorScheme makes); it
+            // also refreshes PSI caches. Fall back to setGlobalScheme on older IDEs.
+            val setOnLaf = ecm.javaClass.methods.firstOrNull {
+                it.name == "setCurrentSchemeOnLafChange" && it.parameterCount == 1
+            }
+            if (setOnLaf != null) {
+                setOnLaf.invoke(ecm, base)
+            } else {
+                ecmClass.getMethod("setGlobalScheme", schemeClass).invoke(ecm, base)
+            }
+            LOG.warn("EyeCare: editor background restored to ${schemeClass.getMethod("getName").invoke(base)}")
+        } catch (e: Throwable) {
+            LOG.warn("EyeCare: clearEditorBackground failed", e)
+        } finally {
+            tintedEditorColor = null
+        }
+    }
+
+    private fun clearUiDefaults() {
+        try {
+            OVERRIDDEN_UI_KEYS.forEach { javax.swing.UIManager.put(it, null) }
+        } catch (e: Throwable) {
+            LOG.warn("EyeCare: clearUiDefaults failed", e)
+        }
+    }
+
+    private fun clearForcedBackgrounds() {
+        try {
+            // Read the active theme's panel background AFTER clearUiDefaults(), so
+            // components whose original background was a theme UIResource get the
+            // new theme's color immediately rather than a stale eye-care UIResource
+            // (Swing's updateUI would replace UIResource backgrounds too).
+            val fallback = javax.swing.UIManager.getColor("Panel.background")
+            val iter = forcedBackgrounds.entries.iterator()
+            while (iter.hasNext()) {
+                val entry = iter.next()
+                try {
+                    val original = entry.value
+                    entry.key.background = if (original is javax.swing.plaf.UIResource && fallback != null) {
+                        fallback
+                    } else {
+                        original
+                    }
+                } catch (_: Throwable) {
+                }
+                iter.remove()
+            }
+        } catch (e: Throwable) {
+            LOG.warn("EyeCare: clearForcedBackgrounds failed", e)
         }
     }
 
@@ -389,7 +558,10 @@ internal object EyeCareCustomTheme {
 
     private fun setBackgroundDeep(comp: java.awt.Component, c: Color) {
         try {
-            comp.background = c
+            // Remember the pre-eye-care background once so clearForcedBackgrounds
+            // can restore it; a UIResource lets Swing's updateUI reset it too.
+            if (!forcedBackgrounds.containsKey(comp)) forcedBackgrounds[comp] = comp.background
+            comp.background = javax.swing.plaf.ColorUIResource(c)
         } catch (_: Throwable) {
         }
         if (comp is java.awt.Container) {
@@ -601,7 +773,10 @@ internal object EyeCareCustomTheme {
             runCatching {
                 val global = ecmClass.getMethod("getGlobalScheme").invoke(ecm)
                 val attrs = schemeClass.getMethod("getAttributes", takClass).invoke(global, textKey)
-                if (attrs != null && taClass.getMethod("getBackgroundColor").invoke(attrs) == color) return
+                if (attrs != null && taClass.getMethod("getBackgroundColor").invoke(attrs) == color) {
+                    tintedEditorColor = color
+                    return
+                }
             }
 
             // A light base to clone: prefer the scheme bound to the current UI theme
@@ -640,6 +815,7 @@ internal object EyeCareCustomTheme {
             // Pass the INTERFACE class (EditorColorsScheme), not the impl class — getMethod
             // matches declared parameter types exactly, so the impl class would never match.
             ecmClass.getMethod("setGlobalScheme", schemeClass).invoke(ecm, cloned)
+            tintedEditorColor = color
 
             val bg = schemeClass.getMethod("getDefaultBackground").invoke(cloned)
             LOG.warn("EyeCare: editor background set to $color (defaultBackground now $bg)")
